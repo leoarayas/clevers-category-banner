@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   lint:
-    name: PHP Syntax Check (PHP ${{ matrix.php }})
+    name: PHP tests (PHP ${{ matrix.php }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -47,3 +47,17 @@ jobs:
           else
             echo "All PHP files have valid syntax."
           fi
+
+      - name: Test cache and admin hooks
+        run: php tests/regression.php
+
+  javascript:
+    name: JavaScript upload compatibility
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - run: node --check assets/admin.js
+      - run: node tests/admin-ajax.cjs

@@ -76,9 +76,6 @@ function clevers_catban_save( $term_id ) {
         delete_term_meta( $term_id, CLEVERS_CATBAN_META );
         $action = 'removed';
     }
-    // Invalidar caché de render
-    clevers_catban_flush_term_cache( $term_id );
-
     // Marcar notice en próxima carga
     set_transient( 'clevers_catban_notice_' . $term_id, $action, 60 );
 }
@@ -108,18 +105,21 @@ function clevers_catban_admin_notice() {
  * Admin: media picker (solo en pantallas relevantes)
  * ============================================================ */
 
-add_action( 'admin_enqueue_scripts', 'clevers_catban_admin_assets' );
+add_action( 'admin_enqueue_scripts', 'clevers_catban_admin_assets', 20 );
 function clevers_catban_admin_assets( $hook ) {
     $screen = get_current_screen();
     if ( ! $screen || $screen->taxonomy !== 'product_cat' ) return;
     if ( ! in_array( $hook, array( 'edit-tags.php', 'term.php' ), true ) ) return;
 
-    // Parche runtime: WC 10.8.1 term-ordering.js rompe con FormData (i.data.indexOf).
-    // Envolvemos jQuery.ajaxComplete para que data sea string antes de evaluar.
-    wp_add_inline_script(
-        'jquery-core',
-        '(function(){if(typeof jQuery!=="undefined"){var _ac=jQuery.fn.ajaxComplete;jQuery.fn.ajaxComplete=function(fn){return _ac.call(this,function(e,xhr,opts){try{if(opts&&opts.data&&typeof opts.data!=="string"){Object.defineProperty(opts,"data",{get:function(){return"";},configurable:true});}fn.call(this,e,xhr,opts);}catch(err){console.warn("[clevers-catban] ajaxComplete handler skip:",err);}});};}})();'
-    );
+    if ( 'edit-tags.php' === $hook && wp_script_is( 'woocommerce_term_ordering', 'enqueued' ) ) {
+        wp_enqueue_script(
+            'clevers-catban-admin-ajax',
+            CLEVERS_CATBAN_URL . 'assets/admin-ajax.js',
+            array( 'jquery' ),
+            CLEVERS_CATBAN_VERSION,
+            true
+        );
+    }
 
     wp_enqueue_media();
     wp_enqueue_script(
@@ -203,18 +203,28 @@ function clevers_catban_get_html( $term, $banner_id, $args = array() ) {
     );
     $args = wp_parse_args( $args, $defaults );
 
-    $is_default_view = ( 'yes' === $args['show_title'] && 'yes' === $args['show_desc'] && 'yes' === $args['full_width'] );
-    $cache_key       = $is_default_view 
-        ? 'clevers_catban_html_' . $term->term_id 
-        : 'clevers_catban_html_' . $term->term_id . '_' . substr( md5( wp_json_encode( $args ) ), 0, 8 );
+    $show_title = in_array( $args['show_title'], array( 'yes', 'true', true ), true );
+    $show_desc  = in_array( $args['show_desc'], array( 'yes', 'true', true ), true );
+    $full_width = ! in_array( $args['full_width'], array( 'no', 'false' ), true );
+    $variant    = ( $show_title ? 4 : 0 ) + ( $show_desc ? 2 : 0 ) + ( $full_width ? 1 : 0 );
+    $cache_key  = 'clevers_catban_view_' . $term->term_id . '_' . $variant;
 
-    $html = get_transient( $cache_key );
-    if ( false !== $html ) {
-        return $html;
+    // Reading the current banner data avoids taxonomy queries during media updates.
+    $fingerprint = hash( 'sha256', serialize( array(
+        CLEVERS_CATBAN_VERSION,
+        $term->name,
+        $term->description,
+        $banner_id,
+        wp_get_attachment_url( $banner_id ),
+        wp_get_attachment_metadata( $banner_id ),
+    ) ) );
+    $cached = get_transient( $cache_key );
+    if ( is_array( $cached ) && isset( $cached['fingerprint'], $cached['html'] ) && $cached['fingerprint'] === $fingerprint ) {
+        return $cached['html'];
     }
 
     $html = clevers_catban_build_html( $term, $banner_id, $args );
-    set_transient( $cache_key, $html, MONTH_IN_SECONDS );
+    set_transient( $cache_key, array( 'fingerprint' => $fingerprint, 'html' => $html ), MONTH_IN_SECONDS );
     return $html;
 }
 
@@ -311,29 +321,14 @@ function clevers_catban_shortcode( $atts ) {
 }
 
 /* ============================================================
- * Flush de caché al editar el attachment o el término
+ * Flush de caché al editar o eliminar una categoría.
  * ============================================================ */
 
+add_action( 'edited_product_cat', 'clevers_catban_flush_term_cache', 20 );
+add_action( 'delete_product_cat', 'clevers_catban_flush_term_cache' );
 function clevers_catban_flush_term_cache( $term_id ) {
     delete_transient( 'clevers_catban_html_' . $term_id );
-}
-
-add_action( 'edited_term', 'clevers_catban_flush_on_term_edit', 10, 2 );
-function clevers_catban_flush_on_term_edit( $term_id, $tt_id ) {
-    if ( ! function_exists( 'get_term' ) ) return;
-    $term = get_term( $term_id );
-    if ( $term && $term->taxonomy === 'product_cat' ) {
-        clevers_catban_flush_term_cache( $term_id );
+    for ( $variant = 0; $variant < 8; ++$variant ) {
+        delete_transient( 'clevers_catban_view_' . $term_id . '_' . $variant );
     }
-}
-
-add_filter( 'wp_update_attachment_metadata', 'clevers_catban_flush_all', 10, 2 );
-function clevers_catban_flush_all( $data, $post_id ) {
-    $terms = get_terms( array( 'taxonomy' => 'product_cat', 'hide_empty' => false, 'meta_key' => CLEVERS_CATBAN_META, 'meta_value' => (string) $post_id, 'fields' => 'ids' ) );
-    if ( is_array( $terms ) ) {
-        foreach ( $terms as $tid ) {
-            clevers_catban_flush_term_cache( $tid );
-        }
-    }
-    return $data;
 }
