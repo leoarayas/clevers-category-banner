@@ -2,10 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
-## [1.3.1] - 2026-11-04
+## [1.3.1] - Unreleased
 
 ### Fixed
-- Changed `wp_update_attachment_metadata` hook to `add_filter` returning `$data` to prevent WordPress from deleting attachment metadata (`_wp_attachment_metadata`).
+- Preserve WordPress attachment metadata when updating images.
+- Refresh all shortcode variants when a category or its banner changes.
+- Avoid querying product categories during attachment metadata updates.
+- Limit the WooCommerce AJAX workaround to media uploads on the category ordering screen.
 
 ## [1.3.0] - 2026-10-30
 
